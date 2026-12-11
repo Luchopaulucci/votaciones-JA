@@ -154,13 +154,13 @@ describe("http + ws", { concurrency: 1 }, () => {
     const v1 = await fetch(`${base}/api/vote`, {
       method: "POST",
       headers: { Cookie: ana.cookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ pick: 1 }),
+      body: JSON.stringify({ pick: 1, startedAt: startState.currentMatch.startedAt }),
     });
     assert.equal(v1.status, 200);
     const v2 = await fetch(`${base}/api/vote`, {
       method: "POST",
       headers: { Cookie: bob.cookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ pick: 1 }),
+      body: JSON.stringify({ pick: 1, startedAt: startState.currentMatch.startedAt }),
     });
     assert.equal(v2.status, 200);
     const afterAll = (await v2.json()).state;
@@ -224,16 +224,18 @@ describe("http + ws", { concurrency: 1 }, () => {
         headers: { Cookie: hc, "Content-Type": "application/json" },
         body: "{}",
       });
-      const expected = (await started.json()).state.currentMatch.b.name;
+      const startBody = (await started.json()).state;
+      const expected = startBody.currentMatch.b.name;
+      const startedAt = startBody.currentMatch.startedAt;
       await fetch(`${b}/api/vote`, {
         method: "POST",
         headers: { Cookie: ac, "Content-Type": "application/json" },
-        body: JSON.stringify({ pick: 1 }),
+        body: JSON.stringify({ pick: 1, startedAt }),
       });
       const second = await fetch(`${b}/api/vote`, {
         method: "POST",
         headers: { Cookie: bc, "Content-Type": "application/json" },
-        body: JSON.stringify({ pick: 2 }),
+        body: JSON.stringify({ pick: 2, startedAt }),
       });
       const tied = (await second.json()).state;
       assert.equal(tied.status, "tie");
@@ -309,7 +311,7 @@ describe("http + ws", { concurrency: 1 }, () => {
       await fetch(`${b}/api/vote`, {
         method: "POST",
         headers: { Cookie: ac, "Content-Type": "application/json" },
-        body: JSON.stringify({ pick: 1 }),
+        body: JSON.stringify({ pick: 1, startedAt: startedState.currentMatch.startedAt }),
       });
       await new Promise((r) => setTimeout(r, 5600));
       const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
@@ -319,6 +321,170 @@ describe("http + ws", { concurrency: 1 }, () => {
       ws.close();
     } finally {
       await closeBundle(isolated, [typeof ws !== "undefined" ? ws : null, typeof ws2 !== "undefined" ? ws2 : null].filter(Boolean));
+    }
+  });
+
+  it("el doble tap no vota el enfrentamiento siguiente", async () => {
+    const isolated = createHttpServer({
+      config,
+      dataDir: tmpDir(),
+      storage: createLocalStorage(path.join(tmpDir(), "ghost")),
+      tournament: new Tournament(),
+    });
+    await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
+    const p = isolated.server.address().port;
+    const b = `http://127.0.0.1:${p}`;
+    let w1;
+    let w2;
+    try {
+      const h = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.hostPassword, asHost: true }),
+      });
+      const hc = cookieFrom(h);
+      const form = new FormData();
+      form.append("files", new Blob([solidPng(10, 10, 255, 0, 0)], { type: "image/png" }), "a.png");
+      form.append("files", new Blob([solidPng(10, 10, 0, 255, 0)], { type: "image/png" }), "b.png");
+      form.append("files", new Blob([solidPng(10, 10, 0, 0, 255)], { type: "image/png" }), "c.png");
+      await fetch(`${b}/api/memes`, { method: "POST", headers: { Cookie: hc }, body: form });
+      const aLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Ana" }),
+      });
+      const bLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Bob" }),
+      });
+      const ac = cookieFrom(aLogin);
+      const bc = cookieFrom(bLogin);
+      function open(cookie) {
+        return new Promise((resolve, reject) => {
+          const sock = new WebSocket(`ws://127.0.0.1:${p}/ws`, { headers: { Cookie: cookie } });
+          sock.once("open", () => resolve(sock));
+          sock.once("error", reject);
+        });
+      }
+      w1 = await open(ac);
+      w2 = await open(bc);
+      const started = await fetch(`${b}/api/start`, {
+        method: "POST",
+        headers: { Cookie: hc, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const firstMatch = (await started.json()).state.currentMatch;
+      const oldStartedAt = firstMatch.startedAt;
+      await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: ac, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt: oldStartedAt }),
+      });
+      const last = await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: bc, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt: oldStartedAt }),
+      });
+      const after = await last.json();
+      assert.equal(after.state.status, "match");
+      assert.notEqual(after.state.currentMatch.startedAt, oldStartedAt);
+
+      const ghostHttp = await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: bc, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt: oldStartedAt }),
+      });
+      assert.equal(ghostHttp.status, 400);
+      const ghostWs = await new Promise((resolve, reject) => {
+        const onMsg = (raw) => {
+          const msg = JSON.parse(String(raw));
+          if (msg.type === "error") {
+            w2.off("message", onMsg);
+            resolve(msg);
+          }
+        };
+        w2.on("message", onMsg);
+        w2.send(JSON.stringify({ type: "vote", pick: 1, startedAt: oldStartedAt }));
+        setTimeout(() => reject(new Error("no llegó error por voto viejo")), 1000);
+      });
+      assert.equal(ghostWs.type, "error");
+
+      const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
+      const body = await st.json();
+      assert.equal(body.status, "match");
+      assert.equal(body.currentMatch.voteCount, 0);
+      assert.notEqual(body.currentMatch.startedAt, oldStartedAt);
+    } finally {
+      await closeBundle(isolated, [w1, w2].filter(Boolean));
+    }
+  });
+
+  it("avanza si se desconecta el único que faltaba votar", async () => {
+    const isolated = createHttpServer({
+      config,
+      dataDir: tmpDir(),
+      storage: createLocalStorage(path.join(tmpDir(), "disc")),
+      tournament: new Tournament(),
+    });
+    await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
+    const p = isolated.server.address().port;
+    const b = `http://127.0.0.1:${p}`;
+    let w1;
+    let w2;
+    try {
+      const h = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.hostPassword, asHost: true }),
+      });
+      const hc = cookieFrom(h);
+      const form = new FormData();
+      form.append("files", new Blob([solidPng(8, 8, 255, 0, 0)], { type: "image/png" }), "a.png");
+      form.append("files", new Blob([solidPng(8, 8, 0, 0, 255)], { type: "image/png" }), "b.png");
+      await fetch(`${b}/api/memes`, { method: "POST", headers: { Cookie: hc }, body: form });
+      const aLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Ana" }),
+      });
+      const bLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Bob" }),
+      });
+      const ac = cookieFrom(aLogin);
+      const bc = cookieFrom(bLogin);
+      function open(cookie) {
+        return new Promise((resolve, reject) => {
+          const sock = new WebSocket(`ws://127.0.0.1:${p}/ws`, { headers: { Cookie: cookie } });
+          sock.once("open", () => resolve(sock));
+          sock.once("error", reject);
+        });
+      }
+      w1 = await open(ac);
+      w2 = await open(bc);
+      const started = await fetch(`${b}/api/start`, {
+        method: "POST",
+        headers: { Cookie: hc, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const startedAt = (await started.json()).state.currentMatch.startedAt;
+      await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: ac, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt }),
+      });
+      await new Promise((resolve) => {
+        w2.once("close", resolve);
+        w2.close();
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
+      const body = await st.json();
+      assert.equal(body.status, "finished");
+    } finally {
+      await closeBundle(isolated, [w1, w2].filter(Boolean));
     }
   });
 

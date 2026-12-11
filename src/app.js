@@ -367,7 +367,8 @@ function createApp(opts) {
       return res.status(403).json({ error: "El host no vota desde acá" });
     }
     const pick = Number(req.body?.pick);
-    const result = tournament.vote(req.session.id, pick);
+    const startedAt = req.body?.startedAt;
+    const result = tournament.vote(req.session.id, pick, startedAt);
     if (!result.ok) {
       return res.status(400).json({ error: "No se pudo votar", reason: result.reason });
     }

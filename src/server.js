@@ -96,6 +96,7 @@ function attachSockets(server, runtime, config) {
       if (session.role === "participant") {
         const p = runtime.participants.get(session.id);
         if (p) p.connected = false;
+        runtime.maybeAdvanceAllVoted();
       }
       broadcast();
     });
@@ -113,7 +114,7 @@ function handleSocketMessage(ws, msg, runtime) {
   }
   if (msg.type === "vote") {
     if (role !== "participant") throw new Error("El host no vota desde acá");
-    const result = tournament.vote(ws.session.id, Number(msg.pick));
+    const result = tournament.vote(ws.session.id, Number(msg.pick), msg.startedAt);
     if (!result.ok) throw new Error("No se pudo votar");
     runtime.persist?.();
     runtime.maybeAdvanceAllVoted();

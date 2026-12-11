@@ -55,6 +55,7 @@ class Tournament {
     this.playedInRound = new Set();
     this.lobbyOpen = false;
     this.rng = Math.random;
+    this.lastStartedAt = 0;
   }
 
   setDuration(seconds) {
@@ -144,7 +145,9 @@ class Tournament {
     }
     this.playedInRound.add(pair.a);
     this.playedInRound.add(pair.b);
-    const now = Date.now();
+    let now = Date.now();
+    if (now <= this.lastStartedAt) now = this.lastStartedAt + 1;
+    this.lastStartedAt = now;
     this.currentMatch = {
       a: pair.a,
       b: pair.b,
@@ -156,11 +159,14 @@ class Tournament {
     this.status = "match";
   }
 
-  vote(participantId, pick) {
+  vote(participantId, pick, startedAt) {
     if (this.status !== "match" || !this.currentMatch) {
       return { ok: false, reason: "no-match" };
     }
     if (pick !== 1 && pick !== 2) return { ok: false, reason: "invalid" };
+    if (startedAt == null || Number(startedAt) !== this.currentMatch.startedAt) {
+      return { ok: false, reason: "stale-match" };
+    }
     if (this.currentMatch.votes[participantId]) {
       return { ok: false, reason: "already" };
     }
@@ -280,6 +286,7 @@ class Tournament {
       matchDurationSec: this.matchDurationSec,
       history: this.history,
       playedInRound: [...this.playedInRound],
+      lastStartedAt: this.lastStartedAt,
     };
   }
 
@@ -298,6 +305,7 @@ class Tournament {
     t.matchDurationSec = data.matchDurationSec || 30;
     t.history = data.history || [];
     t.playedInRound = new Set(data.playedInRound || []);
+    t.lastStartedAt = data.lastStartedAt || (t.currentMatch ? t.currentMatch.startedAt : 0);
     return t;
   }
 }

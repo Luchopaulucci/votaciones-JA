@@ -5,6 +5,8 @@ const status = document.getElementById("status");
 document.getElementById("logout").onclick = logout;
 
 let lastKey = "";
+let matchStartedAt = null;
+let voting = false;
 
 function render(state) {
   hello.textContent = `Hola, ${state.me?.name || ""}`;
@@ -29,6 +31,8 @@ function render(state) {
   sub.textContent = state.status === "tie" ? "Empate: espera al host" : `Ronda ${state.round} · ${remainingLabel(match.endsAt)}`;
   if (key !== lastKey) {
     lastKey = key;
+    matchStartedAt = match.startedAt;
+    voting = false;
     body.innerHTML = `
       <div class="choices">
         <button class="choice one" id="b1" type="button">
@@ -50,7 +54,7 @@ function render(state) {
   for (const [id, pick] of [["b1", 1], ["b2", 2]]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
-    btn.disabled = Boolean(voted) || state.status === "tie";
+    btn.disabled = Boolean(voted) || state.status === "tie" || voting;
     btn.classList.toggle("picked", voted === pick);
   }
   if (state.status === "tie") {
@@ -63,9 +67,17 @@ function render(state) {
 }
 
 async function vote(pick) {
+  if (voting || matchStartedAt == null) return;
+  voting = true;
+  const startedAt = matchStartedAt;
+  for (const id of ["b1", "b2"]) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = true;
+  }
   try {
-    await api("/api/vote", { method: "POST", body: { pick } });
+    await api("/api/vote", { method: "POST", body: { pick, startedAt } });
   } catch (e) {
+    voting = false;
     status.textContent = e.message;
   }
 }

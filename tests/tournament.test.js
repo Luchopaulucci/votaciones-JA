@@ -57,6 +57,10 @@ describe("Tournament", () => {
     return t;
   }
 
+  function cast(t, who, pick) {
+    return t.vote(who, pick, t.currentMatch && t.currentMatch.startedAt);
+  }
+
   it("no permite iniciar con menos de 2 memes", () => {
     const t = new Tournament();
     t.addMeme({ id: "x", name: "x", mime: "image/png", key: "x", size: 1 });
@@ -78,8 +82,8 @@ describe("Tournament", () => {
 
   it("avanza cuando votaron todos y no empata", () => {
     const t = seeded();
-    t.vote("ana", 1);
-    t.vote("bob", 1);
+    cast(t, "ana", 1);
+    cast(t, "bob", 1);
     assert.equal(t.allVoted(["ana", "bob"]), true);
     const result = t.resolveByVotes();
     assert.equal(result.tie, false);
@@ -91,8 +95,8 @@ describe("Tournament", () => {
 
   it("en empate espera al host y el host decide 1 o 2", () => {
     const t = seeded();
-    t.vote("ana", 1);
-    t.vote("bob", 2);
+    cast(t, "ana", 1);
+    cast(t, "bob", 2);
     const result = t.resolveByVotes();
     assert.equal(result.tie, true);
     assert.equal(t.status, "tie");
@@ -105,8 +109,8 @@ describe("Tournament", () => {
 
   it("no deja votar dos veces ni votar fuera de un match", () => {
     const t = seeded();
-    assert.equal(t.vote("ana", 1).ok, true);
-    assert.equal(t.vote("ana", 2).ok, false);
+    assert.equal(cast(t, "ana", 1).ok, true);
+    assert.equal(cast(t, "ana", 2).ok, false);
     const t2 = new Tournament();
     assert.equal(t2.vote("ana", 1).ok, false);
   });
@@ -114,11 +118,11 @@ describe("Tournament", () => {
   it("llega a un ganador con bye y desempate del host", () => {
     const t = seeded();
     // m1 vs m2: m1 gana
-    t.vote("ana", 1);
+    cast(t, "ana", 1);
     t.resolveByVotes();
     // m3 vs m4: empate, host elige 2 (m4)
-    t.vote("ana", 1);
-    t.vote("bob", 2);
+    cast(t, "ana", 1);
+    cast(t, "bob", 2);
     t.resolveByVotes();
     t.resolveByHost(2);
     // ronda 2: advancing = [m5, m1, m4] (bye + winners), identity order
@@ -126,16 +130,31 @@ describe("Tournament", () => {
     assert.equal(t.currentMatch.a, "m5");
     assert.equal(t.currentMatch.b, "m1");
     assert.ok(t.advancing.includes("m4"));
-    t.vote("ana", 2);
+    cast(t, "ana", 2);
     t.resolveByVotes();
     // final: m4 vs m1
     assert.equal(t.round, 3);
     assert.equal(t.currentMatch.a, "m4");
     assert.equal(t.currentMatch.b, "m1");
-    t.vote("ana", 1);
+    cast(t, "ana", 1);
     t.resolveByVotes();
     assert.equal(t.status, "finished");
     assert.equal(t.winnerId, "m4");
+  });
+
+  it("rechaza un voto con el startedAt del match anterior", () => {
+    const t = seeded();
+    const first = t.currentMatch.startedAt;
+    t.vote("ana", 1, first);
+    t.vote("bob", 1, first);
+    t.resolveByVotes();
+    assert.equal(t.status, "match");
+    assert.notEqual(t.currentMatch.startedAt, first);
+    const stale = t.vote("ana", 1, first);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.reason, "stale-match");
+    assert.equal(Object.keys(t.currentMatch.votes).length, 0);
+    assert.equal(t.vote("ana", 1).ok, false);
   });
 
   it("reset conserva la duración configurada", () => {
@@ -149,7 +168,7 @@ describe("Tournament", () => {
 
   it("Siguiente resuelve el match actual por votos (o empate)", () => {
     const t = seeded();
-    t.vote("ana", 2);
+    cast(t, "ana", 2);
     const result = t.resolveByVotes();
     assert.equal(result.tie, false);
     assert.equal(result.winner, 2);
