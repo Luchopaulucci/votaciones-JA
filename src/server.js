@@ -71,6 +71,7 @@ function attachSockets(server, runtime, config) {
       prev.connected = true;
       prev.name = session.name;
       runtime.participants.set(session.id, prev);
+      runtime.noteParticipantConnected(session.id);
     }
 
     ws.send(JSON.stringify({ type: "state", payload: runtime.buildState(session) }));
@@ -96,7 +97,7 @@ function attachSockets(server, runtime, config) {
       if (session.role === "participant") {
         const p = runtime.participants.get(session.id);
         if (p) p.connected = false;
-        runtime.maybeAdvanceAllVoted();
+        runtime.noteParticipantDisconnected(session.id);
       }
       broadcast();
     });

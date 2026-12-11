@@ -14,8 +14,17 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memes-"));
 }
 
+function unlockedTournament() {
+  const t = new Tournament();
+  t.voteLockMs = 0;
+  return t;
+}
+
 async function closeBundle(bundle, extraSockets = []) {
   bundle.runtime.clearMatchTimer();
+  if (typeof bundle.runtime.clearDisconnectTimers === "function") {
+    bundle.runtime.clearDisconnectTimers();
+  }
   for (const ws of extraSockets) {
     try {
       ws.terminate();
@@ -59,7 +68,7 @@ describe("http + ws", { concurrency: 1 }, () => {
       config,
       dataDir,
       storage: createLocalStorage(path.join(dataDir, "uploads")),
-      tournament: new Tournament(),
+      tournament: unlockedTournament(),
     });
     server = bundle.server;
     runtime = bundle.runtime;
@@ -184,7 +193,7 @@ describe("http + ws", { concurrency: 1 }, () => {
       config,
       dataDir: tmpDir(),
       storage: createLocalStorage(path.join(tmpDir(), "u")),
-      tournament: new Tournament(),
+      tournament: unlockedTournament(),
     });
     await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
     const p = isolated.server.address().port;
@@ -259,7 +268,7 @@ describe("http + ws", { concurrency: 1 }, () => {
       config,
       dataDir: tmpDir(),
       storage: createLocalStorage(path.join(tmpDir(), "t")),
-      tournament: new Tournament(),
+      tournament: unlockedTournament(),
     });
     await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
     const p = isolated.server.address().port;
@@ -329,7 +338,7 @@ describe("http + ws", { concurrency: 1 }, () => {
       config,
       dataDir: tmpDir(),
       storage: createLocalStorage(path.join(tmpDir(), "ghost")),
-      tournament: new Tournament(),
+      tournament: unlockedTournament(),
     });
     await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
     const p = isolated.server.address().port;
@@ -420,12 +429,130 @@ describe("http + ws", { concurrency: 1 }, () => {
     }
   });
 
-  it("avanza si se desconecta el único que faltaba votar", async () => {
+  it("rechaza un voto en los primeros 800 ms del match", async () => {
     const isolated = createHttpServer({
       config,
       dataDir: tmpDir(),
-      storage: createLocalStorage(path.join(tmpDir(), "disc")),
+      storage: createLocalStorage(path.join(tmpDir(), "soon")),
       tournament: new Tournament(),
+    });
+    await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
+    const p = isolated.server.address().port;
+    const b = `http://127.0.0.1:${p}`;
+    try {
+      const h = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.hostPassword, asHost: true }),
+      });
+      const hc = cookieFrom(h);
+      const form = new FormData();
+      form.append("files", new Blob([solidPng(8, 8, 255, 0, 0)], { type: "image/png" }), "a.png");
+      form.append("files", new Blob([solidPng(8, 8, 0, 0, 255)], { type: "image/png" }), "b.png");
+      await fetch(`${b}/api/memes`, { method: "POST", headers: { Cookie: hc }, body: form });
+      const aLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Ana" }),
+      });
+      const ac = cookieFrom(aLogin);
+      const started = await fetch(`${b}/api/start`, {
+        method: "POST",
+        headers: { Cookie: hc, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const startedAt = (await started.json()).state.currentMatch.startedAt;
+      const tooSoon = await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: ac, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt }),
+      });
+      assert.equal(tooSoon.status, 400);
+      const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
+      const body = await st.json();
+      assert.equal(body.currentMatch.voteCount, 0);
+    } finally {
+      await closeBundle(isolated);
+    }
+  });
+
+  it("avanza si se desconecta el único que faltaba votar", async () => {
+    const isolated = createHttpServer({
+      config: { ...config, disconnectGraceMs: 80 },
+      dataDir: tmpDir(),
+      storage: createLocalStorage(path.join(tmpDir(), "disc")),
+      tournament: unlockedTournament(),
+    });
+    await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
+    const p = isolated.server.address().port;
+    const b = `http://127.0.0.1:${p}`;
+    let w1;
+    let w2;
+    try {
+      const h = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.hostPassword, asHost: true }),
+      });
+      const hc = cookieFrom(h);
+      const form = new FormData();
+      form.append("files", new Blob([solidPng(8, 8, 255, 0, 0)], { type: "image/png" }), "a.png");
+      form.append("files", new Blob([solidPng(8, 8, 0, 0, 255)], { type: "image/png" }), "b.png");
+      await fetch(`${b}/api/memes`, { method: "POST", headers: { Cookie: hc }, body: form });
+      const aLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Ana" }),
+      });
+      const bLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Bob" }),
+      });
+      const ac = cookieFrom(aLogin);
+      const bc = cookieFrom(bLogin);
+      function open(cookie) {
+        return new Promise((resolve, reject) => {
+          const sock = new WebSocket(`ws://127.0.0.1:${p}/ws`, { headers: { Cookie: cookie } });
+          sock.once("open", () => resolve(sock));
+          sock.once("error", reject);
+        });
+      }
+      w1 = await open(ac);
+      w2 = await open(bc);
+      const started = await fetch(`${b}/api/start`, {
+        method: "POST",
+        headers: { Cookie: hc, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const startedAt = (await started.json()).state.currentMatch.startedAt;
+      await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: ac, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt }),
+      });
+      await new Promise((resolve) => {
+        w2.once("close", resolve);
+        w2.close();
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      const early = await (await fetch(`${b}/api/state`, { headers: { Cookie: hc } })).json();
+      assert.equal(early.status, "match");
+      await new Promise((r) => setTimeout(r, 80));
+      const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
+      const body = await st.json();
+      assert.equal(body.status, "finished");
+    } finally {
+      await closeBundle(isolated, [w1, w2].filter(Boolean));
+    }
+  });
+
+  it("si reconecta dentro de la gracia no avanza", async () => {
+    const isolated = createHttpServer({
+      config: { ...config, disconnectGraceMs: 200 },
+      dataDir: tmpDir(),
+      storage: createLocalStorage(path.join(tmpDir(), "grace")),
+      tournament: unlockedTournament(),
     });
     await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
     const p = isolated.server.address().port;
@@ -480,9 +607,11 @@ describe("http + ws", { concurrency: 1 }, () => {
         w2.close();
       });
       await new Promise((r) => setTimeout(r, 50));
+      w2 = await open(bc);
+      await new Promise((r) => setTimeout(r, 220));
       const st = await fetch(`${b}/api/state`, { headers: { Cookie: hc } });
       const body = await st.json();
-      assert.equal(body.status, "finished");
+      assert.equal(body.status, "match");
     } finally {
       await closeBundle(isolated, [w1, w2].filter(Boolean));
     }

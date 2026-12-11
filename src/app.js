@@ -43,6 +43,9 @@ function createApp(opts) {
 
   const participants = new Map();
   let matchTimer = null;
+  const disconnectGraceMs =
+    config && config.disconnectGraceMs != null ? Number(config.disconnectGraceMs) : 5000;
+  const disconnectTimers = new Map();
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -139,6 +142,36 @@ function createApp(opts) {
       onChange();
       armMatchTimer();
     }
+  }
+
+  function clearDisconnectTimers() {
+    for (const timer of disconnectTimers.values()) clearTimeout(timer);
+    disconnectTimers.clear();
+  }
+
+  function noteParticipantConnected(id) {
+    const timer = disconnectTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      disconnectTimers.delete(id);
+    }
+  }
+
+  function noteParticipantDisconnected(id) {
+    const prev = disconnectTimers.get(id);
+    if (prev) clearTimeout(prev);
+    const alreadyVoted = Boolean(
+      tournament.currentMatch && tournament.currentMatch.votes[id]
+    );
+    if (alreadyVoted) {
+      maybeAdvanceAllVoted();
+      return;
+    }
+    const timer = setTimeout(() => {
+      disconnectTimers.delete(id);
+      maybeAdvanceAllVoted();
+    }, Math.max(0, disconnectGraceMs));
+    disconnectTimers.set(id, timer);
   }
 
   const app = express();
@@ -418,6 +451,9 @@ function createApp(opts) {
     maybeAdvanceAllVoted,
     armMatchTimer,
     clearMatchTimer,
+    clearDisconnectTimers,
+    noteParticipantConnected,
+    noteParticipantDisconnected,
     tallyVotes,
   };
 }

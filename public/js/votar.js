@@ -5,8 +5,8 @@ const status = document.getElementById("status");
 document.getElementById("logout").onclick = logout;
 
 let lastKey = "";
-let matchStartedAt = null;
-let voting = false;
+const guard = VoteGuard.createVoteGuard();
+let unlockTimer = 0;
 
 function render(state) {
   hello.textContent = `Hola, ${state.me?.name || ""}`;
@@ -31,8 +31,8 @@ function render(state) {
   sub.textContent = state.status === "tie" ? "Empate: espera al host" : `Ronda ${state.round} · ${remainingLabel(match.endsAt)}`;
   if (key !== lastKey) {
     lastKey = key;
-    matchStartedAt = match.startedAt;
-    voting = false;
+    guard.onMatchShown(match.startedAt);
+    clearTimeout(unlockTimer);
     body.innerHTML = `
       <div class="choices">
         <button class="choice one" id="b1" type="button">
@@ -49,35 +49,39 @@ function render(state) {
     fill(document.getElementById("m2"), mediaNode(match.b, { controls: false, muted: true }));
     document.getElementById("b1").onclick = () => vote(1);
     document.getElementById("b2").onclick = () => vote(2);
+    unlockTimer = setTimeout(() => applyButtons(state), VoteGuard.MATCH_LOCK_MS);
   }
-  const voted = state.myVote;
-  for (const [id, pick] of [["b1", 1], ["b2", 2]]) {
-    const btn = document.getElementById(id);
-    if (!btn) continue;
-    btn.disabled = Boolean(voted) || state.status === "tie" || voting;
-    btn.classList.toggle("picked", voted === pick);
-  }
+  applyButtons(state);
   if (state.status === "tie") {
     status.textContent = "Empate: el host decide quién pasa";
-  } else if (voted) {
-    status.textContent = `Votaste ${voted}. ${match.voteCount} voto(s) en total.`;
+  } else if (state.myVote) {
+    status.textContent = `Votaste ${state.myVote}. ${match.voteCount} voto(s) en total.`;
+  } else if (!guard.canVote()) {
+    status.textContent = "Mirá los memes…";
   } else {
     status.textContent = `${match.voteCount} voto(s) · tocá 1 o 2`;
   }
 }
 
-async function vote(pick) {
-  if (voting || matchStartedAt == null) return;
-  voting = true;
-  const startedAt = matchStartedAt;
-  for (const id of ["b1", "b2"]) {
+function applyButtons(state) {
+  const voted = state.myVote;
+  const locked = !guard.canVote();
+  for (const [id, pick] of [["b1", 1], ["b2", 2]]) {
     const btn = document.getElementById(id);
-    if (btn) btn.disabled = true;
+    if (!btn) continue;
+    btn.disabled = Boolean(voted) || state.status === "tie" || locked;
+    btn.classList.toggle("picked", voted === pick);
   }
+}
+
+async function vote(pick) {
+  const startedAt = guard.beginVote();
+  if (startedAt == null) return;
+  applyButtons({ myVote: null, status: "match" });
   try {
     await api("/api/vote", { method: "POST", body: { pick, startedAt } });
   } catch (e) {
-    voting = false;
+    guard.unlockIfFailed();
     status.textContent = e.message;
   }
 }

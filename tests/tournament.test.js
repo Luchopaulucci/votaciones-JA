@@ -53,6 +53,7 @@ describe("Tournament", () => {
       t.addMeme({ id, name: id, mime: "image/png", key: id, size: 10 });
     }
     t.setDuration(15);
+    t.voteLockMs = 0;
     t.start(noShuffle);
     return t;
   }
@@ -140,6 +141,18 @@ describe("Tournament", () => {
     t.resolveByVotes();
     assert.equal(t.status, "finished");
     assert.equal(t.winnerId, "m4");
+  });
+
+  it("rechaza votos en los primeros 800 ms del match", () => {
+    const t = new Tournament();
+    t.voteLockMs = 800;
+    t.addMeme({ id: "m1", name: "m1", mime: "image/png", key: "m1", size: 1 });
+    t.addMeme({ id: "m2", name: "m2", mime: "image/png", key: "m2", size: 1 });
+    t.start(noShuffle);
+    const r = t.vote("ana", 1, t.currentMatch.startedAt);
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, "too-soon");
+    assert.equal(Object.keys(t.currentMatch.votes).length, 0);
   });
 
   it("rechaza un voto con el startedAt del match anterior", () => {

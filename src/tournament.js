@@ -56,6 +56,7 @@ class Tournament {
     this.lobbyOpen = false;
     this.rng = Math.random;
     this.lastStartedAt = 0;
+    this.voteLockMs = this.voteLockMs == null ? 800 : this.voteLockMs;
   }
 
   setDuration(seconds) {
@@ -166,6 +167,9 @@ class Tournament {
     if (pick !== 1 && pick !== 2) return { ok: false, reason: "invalid" };
     if (startedAt == null || Number(startedAt) !== this.currentMatch.startedAt) {
       return { ok: false, reason: "stale-match" };
+    }
+    if (this.voteLockMs > 0 && Date.now() < this.currentMatch.startedAt + this.voteLockMs) {
+      return { ok: false, reason: "too-soon" };
     }
     if (this.currentMatch.votes[participantId]) {
       return { ok: false, reason: "already" };
