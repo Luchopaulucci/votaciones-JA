@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Host — Torneo de memes</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="brand">
+        <strong>Panel del host</strong>
+        <span>Sábado 12/12/2026 · subí memes y armá la lobby</span>
+      </div>
+      <div class="row">
+        <a class="btn gold" href="/lobby">Abrir proyección</a>
+        <button class="btn ghost" id="logout" type="button">Salir</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <label for="seconds">Duración de cada enfrentamiento (segundos)</label>
+          <input id="seconds" type="number" min="5" max="600" value="30" style="max-width:160px">
+        </div>
+        <div class="row">
+          <button class="btn" id="saveTime" type="button">Guardar tiempo</button>
+          <button class="btn cyan" id="lobby" type="button">Crear lobby</button>
+          <button class="btn primary" id="start" type="button">Iniciar torneo</button>
+          <button class="btn ghost" id="reset" type="button">Reiniciar</button>
+        </div>
+      </div>
+      <p id="status" style="color:var(--muted);margin:12px 0 0"></p>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <h2 style="margin-top:0">Participantes</h2>
+      <div class="people" id="people"></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Memes</h2>
+      <div class="drop" id="drop">Arrastrá imágenes o videos, o tocá para elegir varios a la vez.</div>
+      <input id="files" type="file" accept="image/*,video/*" multiple hidden>
+      <div class="grid" id="grid"></div>
+    </div>
+    <div class="err" id="err"></div>
+  </div>
+  <script src="/js/common.js"></script>
+  <script src="/js/host.js"></script>
+</body>
+</html>
