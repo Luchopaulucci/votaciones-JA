@@ -54,6 +54,7 @@ describe("Tournament", () => {
     }
     t.setDuration(15);
     t.voteLockMs = 0;
+    t.holdReveal = false;
     t.start(noShuffle);
     return t;
   }
@@ -141,6 +142,24 @@ describe("Tournament", () => {
     t.resolveByVotes();
     assert.equal(t.status, "finished");
     assert.equal(t.winnerId, "m4");
+  });
+
+  it("se queda en el ganador del enfrentamiento hasta continuar", () => {
+    const t = new Tournament();
+    t.voteLockMs = 0;
+    t.holdReveal = true;
+    t.addMeme({ id: "m1", name: "Uno", mime: "image/png", key: "m1", size: 1 });
+    t.addMeme({ id: "m2", name: "Dos", mime: "image/png", key: "m2", size: 1 });
+    t.start(noShuffle);
+    t.vote("ana", 2, t.currentMatch.startedAt);
+    t.resolveByVotes();
+    assert.equal(t.status, "reveal");
+    assert.equal(t.lastResult.winnerPick, 2);
+    assert.equal(t.lastResult.winnerId, "m2");
+    assert.equal(t.currentMatch, null);
+    assert.equal(t.continueAfterReveal(), true);
+    assert.equal(t.status, "finished");
+    assert.equal(t.winnerId, "m2");
   });
 
   it("rechaza votos en los primeros 800 ms del match", () => {

@@ -115,6 +115,7 @@ function label(status) {
     setup: "cargando memes",
     lobby: "lobby abierta",
     match: "enfrentamiento",
+    reveal: "mostrando quién pasó",
     tie: "empate, decide el host",
     finished: "hay ganador",
   }[status] || status;

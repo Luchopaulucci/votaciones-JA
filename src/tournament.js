@@ -56,7 +56,9 @@ class Tournament {
     this.lobbyOpen = false;
     this.rng = Math.random;
     this.lastStartedAt = 0;
+    this.lastResult = null;
     this.voteLockMs = this.voteLockMs == null ? 800 : this.voteLockMs;
+    this.holdReveal = this.holdReveal == null ? true : this.holdReveal;
   }
 
   setDuration(seconds) {
@@ -214,6 +216,17 @@ class Tournament {
     const winnerId = pick === 1 ? this.currentMatch.a : this.currentMatch.b;
     const loserId = pick === 1 ? this.currentMatch.b : this.currentMatch.a;
     this.advancing.push(winnerId);
+    const counts = tallyVotes(this.currentMatch.votes);
+    this.lastResult = {
+      round: this.round,
+      a: this.currentMatch.a,
+      b: this.currentMatch.b,
+      winnerId,
+      loserId,
+      winnerPick: pick,
+      counts,
+      byHost: Boolean(byHost),
+    };
     this.history.push({
       type: "match",
       round: this.round,
@@ -225,7 +238,17 @@ class Tournament {
       byHost: Boolean(byHost),
     });
     this.currentMatch = null;
+    if (this.holdReveal) {
+      this.status = "reveal";
+      return;
+    }
     this.startNextMatch();
+  }
+
+  continueAfterReveal() {
+    if (this.status !== "reveal") return false;
+    this.startNextMatch();
+    return true;
   }
 
   memePublic(id) {
@@ -266,6 +289,17 @@ class Tournament {
           }
         : null,
       winner: this.winnerId ? this.memePublic(this.winnerId) : null,
+      lastResult: this.lastResult
+        ? {
+            round: this.lastResult.round,
+            winnerPick: this.lastResult.winnerPick,
+            counts: this.lastResult.counts,
+            byHost: this.lastResult.byHost,
+            a: this.memePublic(this.lastResult.a),
+            b: this.memePublic(this.lastResult.b),
+            winner: this.memePublic(this.lastResult.winnerId),
+          }
+        : null,
       lastBye: (() => {
         const bye = [...this.history]
           .reverse()
@@ -291,6 +325,7 @@ class Tournament {
       history: this.history,
       playedInRound: [...this.playedInRound],
       lastStartedAt: this.lastStartedAt,
+      lastResult: this.lastResult,
     };
   }
 
@@ -310,6 +345,7 @@ class Tournament {
     t.history = data.history || [];
     t.playedInRound = new Set(data.playedInRound || []);
     t.lastStartedAt = data.lastStartedAt || (t.currentMatch ? t.currentMatch.startedAt : 0);
+    t.lastResult = data.lastResult || null;
     return t;
   }
 }

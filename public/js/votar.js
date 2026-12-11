@@ -10,11 +10,17 @@ let unlockTimer = 0;
 
 function render(state) {
   hello.textContent = `Hola, ${state.me?.name || ""}`;
-  if (state.status === "finished" && state.winner) {
+  if (state.status === "finished") {
     lastKey = "win";
     sub.textContent = "Hay ganador";
-    body.innerHTML = `<div class="winner"><div class="media" id="win"></div><h2>Ganó ${escapeHtml(state.winner.name)}</h2></div>`;
-    fill(document.getElementById("win"), mediaNode(state.winner, { controls: true, muted: false }));
+    body.innerHTML = `<div class="wait"><h2>Hay ganador</h2><p>Mirá la pantalla grande.</p></div>`;
+    status.textContent = "";
+    return;
+  }
+  if (state.status === "reveal" && state.lastResult) {
+    lastKey = "reveal";
+    sub.textContent = "Mirá la pantalla";
+    body.innerHTML = `<div class="reveal-phone"><p>Pasó</p><div class="big-pick">${state.lastResult.winnerPick}</div><p>Esperá el próximo enfrentamiento</p></div>`;
     status.textContent = "";
     return;
   }
@@ -35,18 +41,10 @@ function render(state) {
     clearTimeout(unlockTimer);
     body.innerHTML = `
       <div class="choices">
-        <button class="choice one" id="b1" type="button">
-          <div class="media" id="m1"></div>
-          <div class="num">1</div>
-        </button>
-        <button class="choice two" id="b2" type="button">
-          <div class="media" id="m2"></div>
-          <div class="num">2</div>
-        </button>
+        <button class="choice one" id="b1" type="button"><span class="num">1</span></button>
+        <button class="choice two" id="b2" type="button"><span class="num">2</span></button>
       </div>
     `;
-    fill(document.getElementById("m1"), mediaNode(match.a, { controls: false, muted: true }));
-    fill(document.getElementById("m2"), mediaNode(match.b, { controls: false, muted: true }));
     document.getElementById("b1").onclick = () => vote(1);
     document.getElementById("b2").onclick = () => vote(2);
     unlockTimer = setTimeout(() => applyButtons(state), VoteGuard.MATCH_LOCK_MS);
@@ -57,7 +55,7 @@ function render(state) {
   } else if (state.myVote) {
     status.textContent = `Votaste ${state.myVote}. ${match.voteCount} voto(s) en total.`;
   } else if (!guard.canVote()) {
-    status.textContent = "Mirá los memes…";
+    status.textContent = "Mirá la pantalla…";
   } else {
     status.textContent = `${match.voteCount} voto(s) · tocá 1 o 2`;
   }
