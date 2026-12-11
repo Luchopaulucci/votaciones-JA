@@ -17,11 +17,15 @@ function tmpDir() {
 function unlockedTournament() {
   const t = new Tournament();
   t.voteLockMs = 0;
+  t.holdReveal = false;
   return t;
 }
 
 async function closeBundle(bundle, extraSockets = []) {
   bundle.runtime.clearMatchTimer();
+  if (typeof bundle.runtime.clearRevealTimer === "function") {
+    bundle.runtime.clearRevealTimer();
+  }
   if (typeof bundle.runtime.clearDisconnectTimers === "function") {
     bundle.runtime.clearDisconnectTimers();
   }
@@ -426,6 +430,79 @@ describe("http + ws", { concurrency: 1 }, () => {
       assert.notEqual(body.currentMatch.startedAt, oldStartedAt);
     } finally {
       await closeBundle(isolated, [w1, w2].filter(Boolean));
+    }
+  });
+
+  it("el celu no recibe memes y la proyección se queda en el ganador", async () => {
+    const isolated = createHttpServer({
+      config: { ...config, revealMs: 80 },
+      dataDir: tmpDir(),
+      storage: createLocalStorage(path.join(tmpDir(), "reveal")),
+      tournament: (() => {
+        const t = new Tournament();
+        t.voteLockMs = 0;
+        t.holdReveal = true;
+        return t;
+      })(),
+    });
+    await new Promise((resolve) => isolated.server.listen(0, "127.0.0.1", resolve));
+    const p = isolated.server.address().port;
+    const b = `http://127.0.0.1:${p}`;
+    let phoneSock;
+    try {
+      const h = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.hostPassword, asHost: true }),
+      });
+      const hc = cookieFrom(h);
+      const form = new FormData();
+      form.append("files", new Blob([solidPng(8, 8, 255, 0, 0)], { type: "image/png" }), "a.png");
+      form.append("files", new Blob([solidPng(8, 8, 0, 0, 255)], { type: "image/png" }), "b.png");
+      const up = await (await fetch(`${b}/api/memes`, { method: "POST", headers: { Cookie: hc }, body: form })).json();
+      const aLogin = await fetch(`${b}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: config.appPassword, name: "Ana" }),
+      });
+      const ac = cookieFrom(aLogin);
+      const blocked = await fetch(`${b}/media/${up.added[0].id}`, { headers: { Cookie: ac } });
+      assert.equal(blocked.status, 403);
+      phoneSock = await new Promise((resolve, reject) => {
+        const sock = new WebSocket(`ws://127.0.0.1:${p}/ws`, { headers: { Cookie: ac } });
+        sock.once("open", () => resolve(sock));
+        sock.once("error", reject);
+      });
+      const started = await fetch(`${b}/api/start`, {
+        method: "POST",
+        headers: { Cookie: hc, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const startedAt = (await started.json()).state.currentMatch.startedAt;
+      const phone = await (await fetch(`${b}/api/state`, { headers: { Cookie: ac } })).json();
+      assert.equal(phone.memes.length, 0);
+      assert.equal(phone.currentMatch.a.url, undefined);
+      assert.equal(phone.currentMatch.b.name, undefined);
+      await fetch(`${b}/api/vote`, {
+        method: "POST",
+        headers: { Cookie: ac, "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: 1, startedAt }),
+      });
+      const mid = await (await fetch(`${b}/api/state`, { headers: { Cookie: hc } })).json();
+      assert.equal(mid.status, "reveal");
+      assert.equal(mid.lastResult.winnerPick, 1);
+      assert.ok(mid.lastResult.winner.url);
+      const phoneReveal = await (await fetch(`${b}/api/state`, { headers: { Cookie: ac } })).json();
+      assert.equal(phoneReveal.lastResult.winnerPick, 1);
+      assert.equal(phoneReveal.lastResult.winner, undefined);
+      await new Promise((r) => setTimeout(r, 40));
+      const early = await (await fetch(`${b}/api/state`, { headers: { Cookie: hc } })).json();
+      assert.equal(early.status, "reveal");
+      await new Promise((r) => setTimeout(r, 90));
+      const done = await (await fetch(`${b}/api/state`, { headers: { Cookie: hc } })).json();
+      assert.equal(done.status, "finished");
+    } finally {
+      await closeBundle(isolated, [phoneSock].filter(Boolean));
     }
   });
 

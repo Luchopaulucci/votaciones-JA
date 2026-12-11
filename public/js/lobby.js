@@ -25,6 +25,40 @@ function render(state) {
     return;
   }
 
+  if (state.status === "reveal" && state.lastResult) {
+    const result = state.lastResult;
+    const key = `reveal-${result.round}-${result.a.id}-${result.b.id}`;
+    if (key !== lastMatchKey || stage.dataset.mode !== "reveal") {
+    const score = `${result.counts[1]} a ${result.counts[2]}`;
+    stage.dataset.mode = "reveal";
+    lastMatchKey = key;
+    stage.innerHTML = `
+      <div class="hud">
+        <div class="brand">
+          <strong>Pasó el ${result.winnerPick}</strong>
+          <span>Ronda ${result.round} · ${score}${result.byHost ? " · lo eligió el host" : ""}</span>
+        </div>
+      </div>
+      <div class="vs">
+        <div class="slot ${result.winnerPick === 1 ? "passes" : "out"}">
+          <div class="media" id="media-a"></div>
+          <div class="meta"><span class="badge">1</span><span class="count">${result.winnerPick === 1 ? "Pasa" : "Queda afuera"}</span></div>
+        </div>
+        <div class="center-mark">VS</div>
+        <div class="slot ${result.winnerPick === 2 ? "passes" : "out"}">
+          <div class="media" id="media-b"></div>
+          <div class="meta"><span class="badge" style="background:var(--cyan);color:#041316">2</span><span class="count">${result.winnerPick === 2 ? "Pasa" : "Queda afuera"}</span></div>
+        </div>
+      </div>
+      ${hostControls(state)}
+    `;
+    fill(document.getElementById("media-a"), mediaNode(result.a, { controls: true, muted: false }));
+    fill(document.getElementById("media-b"), mediaNode(result.b, { controls: true, muted: false }));
+    bindHost(state);
+    }
+    return;
+  }
+
   if (state.status === "match" || state.status === "tie") {
     const match = state.currentMatch;
     const key = match ? `${match.a.id}-${match.b.id}-${match.startedAt}` : "";
@@ -100,7 +134,7 @@ function hostControls(state) {
       <button class="btn cyan" data-act="pick" data-pick="2">Pasa el 2</button>
     </div>`;
   }
-  if (state.status === "match") {
+  if (state.status === "match" || state.status === "reveal") {
     return `<div class="hostbar"><button class="btn gold" data-act="next">Siguiente</button></div>`;
   }
   if (state.status === "finished") {

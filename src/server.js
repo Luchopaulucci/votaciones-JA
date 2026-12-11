@@ -119,7 +119,7 @@ function handleSocketMessage(ws, msg, runtime) {
     if (!result.ok) throw new Error("No se pudo votar");
     runtime.persist?.();
     runtime.maybeAdvanceAllVoted();
-    runtime.armMatchTimer();
+    runtime.armAfterResolve();
     return;
   }
   if (role !== "host") throw new Error("Solo el host puede hacer eso");
@@ -129,11 +129,16 @@ function handleSocketMessage(ws, msg, runtime) {
     runtime.armMatchTimer();
   } else if (msg.type === "next") {
     if (tournament.status === "tie") throw new Error("Hay empate: elegí 1 o 2");
-    tournament.resolveByVotes();
-    runtime.armMatchTimer();
+    if (tournament.status === "reveal") {
+      runtime.clearRevealTimer();
+      tournament.continueAfterReveal();
+    } else {
+      tournament.resolveByVotes();
+    }
+    runtime.armAfterResolve();
   } else if (msg.type === "resolve-tie") {
     tournament.resolveByHost(Number(msg.pick));
-    runtime.armMatchTimer();
+    runtime.armAfterResolve();
   } else if (msg.type === "duration") {
     tournament.setDuration(msg.seconds);
     runtime.armMatchTimer();
@@ -142,6 +147,7 @@ function handleSocketMessage(ws, msg, runtime) {
     tournament.reset();
     for (const meme of keep.values()) tournament.addMeme(meme);
     runtime.clearMatchTimer();
+    runtime.clearRevealTimer();
   } else {
     return;
   }
@@ -176,6 +182,7 @@ function createHttpServer(overrides = {}) {
   runtime.broadcast = broadcast;
 
   if (tournament.status === "match") runtime.armMatchTimer();
+  if (tournament.status === "reveal") runtime.armRevealTimer();
 
   return { server, runtime, config, sockets };
 }

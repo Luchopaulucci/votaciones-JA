@@ -45,7 +45,9 @@ function createApp(opts) {
   let matchTimer = null;
   const disconnectGraceMs =
     config && config.disconnectGraceMs != null ? Number(config.disconnectGraceMs) : 5000;
+  const revealMs = config && config.revealMs != null ? Number(config.revealMs) : 4000;
   const disconnectTimers = new Map();
+  let revealTimer = null;
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -97,7 +99,7 @@ function createApp(opts) {
       session && match && tournament.currentMatch
         ? tournament.currentMatch.votes[session.id] || null
         : null;
-    return {
+    const state = {
       ...base,
       me: session
         ? { id: session.id, role: session.role, name: session.name }
@@ -106,6 +108,29 @@ function createApp(opts) {
       voterCount: connectedVoters().length,
       myVote: session && session.role === "participant" ? myVote : null,
     };
+    if (session && session.role === "participant") hideMemes(state);
+    return state;
+  }
+
+  function hideMemes(state) {
+    state.memes = [];
+    if (state.currentMatch) {
+      state.currentMatch = {
+        ...state.currentMatch,
+        a: { id: state.currentMatch.a && state.currentMatch.a.id },
+        b: { id: state.currentMatch.b && state.currentMatch.b.id },
+      };
+    }
+    if (state.winner) state.winner = { id: state.winner.id };
+    state.lastBye = null;
+    if (state.lastResult) {
+      state.lastResult = {
+        round: state.lastResult.round,
+        winnerPick: state.lastResult.winnerPick,
+        counts: state.lastResult.counts,
+        byHost: state.lastResult.byHost,
+      };
+    }
   }
 
   function clearMatchTimer() {
@@ -113,6 +138,34 @@ function createApp(opts) {
       clearTimeout(matchTimer);
       matchTimer = null;
     }
+  }
+
+  function clearRevealTimer() {
+    if (revealTimer) {
+      clearTimeout(revealTimer);
+      revealTimer = null;
+    }
+  }
+
+  function armRevealTimer() {
+    clearRevealTimer();
+    if (tournament.status !== "reveal") return;
+    revealTimer = setTimeout(() => {
+      try {
+        if (tournament.status !== "reveal") return;
+        tournament.continueAfterReveal();
+        persist();
+        onChange();
+        armAfterResolve();
+      } catch {
+        /* ignore */
+      }
+    }, Math.max(0, revealMs));
+  }
+
+  function armAfterResolve() {
+    if (tournament.status === "reveal") armRevealTimer();
+    else armMatchTimer();
   }
 
   function armMatchTimer() {
@@ -125,7 +178,7 @@ function createApp(opts) {
           tournament.resolveByVotes();
           persist();
           onChange();
-          armMatchTimer();
+          armAfterResolve();
         }
       } catch {
         /* ignore */
@@ -140,7 +193,7 @@ function createApp(opts) {
       tournament.resolveByVotes();
       persist();
       onChange();
-      armMatchTimer();
+      armAfterResolve();
     }
   }
 
@@ -358,8 +411,13 @@ function createApp(opts) {
       if (tournament.status === "tie") {
         return res.status(409).json({ error: "Hay empate: elegí 1 o 2" });
       }
-      tournament.resolveByVotes();
-      armMatchTimer();
+      if (tournament.status === "reveal") {
+        clearRevealTimer();
+        tournament.continueAfterReveal();
+      } else {
+        tournament.resolveByVotes();
+      }
+      armAfterResolve();
       await persist();
       onChange();
       res.json({ ok: true, state: buildState(req.session) });
@@ -372,7 +430,7 @@ function createApp(opts) {
     try {
       const pick = Number(req.body?.pick);
       tournament.resolveByHost(pick);
-      armMatchTimer();
+      armAfterResolve();
       await persist();
       onChange();
       res.json({ ok: true, state: buildState(req.session) });
@@ -387,6 +445,7 @@ function createApp(opts) {
       tournament.reset();
       for (const meme of keepMemes.values()) tournament.addMeme(meme);
       clearMatchTimer();
+      clearRevealTimer();
       await persist();
       onChange();
       res.json({ ok: true, state: buildState(req.session) });
@@ -412,6 +471,7 @@ function createApp(opts) {
   });
 
   app.get("/media/:id", requireSession, async (req, res) => {
+    if (req.session.role !== "host") return res.status(403).end();
     const meme = tournament.memes.get(req.params.id);
     if (!meme) return res.status(404).end();
     try {
@@ -450,7 +510,10 @@ function createApp(opts) {
     connectedVoters,
     maybeAdvanceAllVoted,
     armMatchTimer,
+    armRevealTimer,
+    armAfterResolve,
     clearMatchTimer,
+    clearRevealTimer,
     clearDisconnectTimers,
     noteParticipantConnected,
     noteParticipantDisconnected,
