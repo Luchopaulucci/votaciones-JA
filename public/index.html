@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Torneo de memes — JA</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <form class="card login" id="form">
+    <h1>Torneo de memes</h1>
+    <p>Sábado 12/12/2026. Entrá con la contraseña para ver y votar.</p>
+    <label for="name">Tu nombre</label>
+    <input id="name" name="name" type="text" maxlength="32" autocomplete="nickname" placeholder="Cómo te mostramos">
+    <label for="password">Contraseña</label>
+    <input id="password" name="password" type="password" required autocomplete="current-password">
+    <label class="check">
+      <input id="asHost" type="checkbox">
+      Soy el host (usa la contraseña de host)
+    </label>
+    <button class="btn primary big" type="submit">Entrar</button>
+    <div class="err" id="err"></div>
+  </form>
+  <script src="/js/common.js"></script>
+  <script>
+    const form = document.getElementById("form");
+    const err = document.getElementById("err");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.textContent = "";
+      try {
+        const data = await api("/api/login", {
+          method: "POST",
+          allow401: true,
+          body: {
+            name: document.getElementById("name").value,
+            password: document.getElementById("password").value,
+            asHost: document.getElementById("asHost").checked,
+          },
+        });
+        location.href = data.redirect || "/";
+      } catch (ex) {
+        err.textContent = ex.message;
+      }
+    });
+  </script>
+</body>
+</html>
