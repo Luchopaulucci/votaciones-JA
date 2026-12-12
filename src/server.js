@@ -28,13 +28,25 @@ function loadConfig() {
   };
 }
 
-function loadTournament(dataDir) {
-  const file = path.join(dataDir, "state.json");
-  if (!fs.existsSync(file)) return new Tournament();
-  try {
-    return Tournament.fromSerialized(JSON.parse(fs.readFileSync(file, "utf8")));
-  } catch {
-    return new Tournament();
+class MemeListStore {
+  static file(dataDir) {
+    return path.join(dataDir, "state.json");
+  }
+
+  static load(dataDir) {
+    const file = MemeListStore.file(dataDir);
+    if (!fs.existsSync(file)) return [];
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      return Array.isArray(data.memes) ? data.memes : [];
+    } catch {
+      return [];
+    }
+  }
+
+  static save(dataDir, memes) {
+    const file = MemeListStore.file(dataDir);
+    fs.writeFileSync(file, JSON.stringify({ memes: [...memes.values()] }));
   }
 }
 
@@ -159,13 +171,32 @@ function createHttpServer(overrides = {}) {
   const dataDir = overrides.dataDir || process.env.DATA_DIR || path.join(process.cwd(), "data");
   fs.mkdirSync(dataDir, { recursive: true });
   const storage = overrides.storage || createStorage(process.env);
-  const tournament = overrides.tournament || loadTournament(dataDir);
+  const tournament = overrides.tournament || new Tournament();
+  if (!overrides.tournament) {
+    for (const meme of MemeListStore.load(dataDir)) {
+      if (meme && meme.id && !tournament.memes.has(meme.id)) tournament.addMeme(meme);
+    }
+  }
 
   let broadcast = () => {};
   const persist = async () => {
-    const file = path.join(dataDir, "state.json");
-    fs.writeFileSync(file, JSON.stringify(tournament.serialize()));
+    MemeListStore.save(dataDir, tournament.memes);
   };
+
+  async function hydrateFromR2() {
+    if (tournament.memes.size > 0) {
+      return { rehydrated: false, count: tournament.memes.size };
+    }
+    if (storage.kind !== "r2" || typeof storage.rehydrateMemes !== "function") {
+      return { rehydrated: false, count: 0 };
+    }
+    const recovered = await storage.rehydrateMemes();
+    for (const meme of recovered) {
+      if (meme && meme.id && !tournament.memes.has(meme.id)) tournament.addMeme(meme);
+    }
+    if (tournament.memes.size) await persist();
+    return { rehydrated: true, count: tournament.memes.size };
+  }
 
   const runtime = createApp({
     tournament,
@@ -184,14 +215,25 @@ function createHttpServer(overrides = {}) {
   if (tournament.status === "match") runtime.armMatchTimer();
   if (tournament.status === "reveal") runtime.armRevealTimer();
 
-  return { server, runtime, config, sockets };
+  return { server, runtime, config, sockets, hydrateFromR2, storage, dataDir };
 }
 
-if (require.main === module) {
-  const { server, config } = createHttpServer();
+async function startServer() {
+  const { server, config, hydrateFromR2 } = createHttpServer();
+  const hydration = await hydrateFromR2();
+  if (hydration.rehydrated) {
+    console.log(`Rehidratados ${hydration.count} memes desde R2`);
+  }
   server.listen(config.port, "0.0.0.0", () => {
     console.log(`Torneo de memes en http://localhost:${config.port}`);
   });
 }
 
-module.exports = { createHttpServer, attachSockets, loadConfig };
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = { createHttpServer, attachSockets, loadConfig, startServer, MemeListStore };
