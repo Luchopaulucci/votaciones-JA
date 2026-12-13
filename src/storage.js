@@ -3,6 +3,47 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { Readable } = require("node:stream");
 
+const DEFAULT_R2_TIMEOUT_MS = 10_000;
+
+function isTimeoutError(err) {
+  if (!err) return false;
+  const name = err.name || "";
+  const code = err.code || "";
+  return (
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    code === "ETIMEDOUT" ||
+    code === "ABORT_ERR" ||
+    code === "ERR_CANCELED" ||
+    code === "TimeoutError"
+  );
+}
+
+function isNotFoundError(err) {
+  if (!err) return false;
+  const name = err.name || "";
+  const httpStatus = err.$metadata && err.$metadata.httpStatusCode;
+  const awsCode = err.Code || err.code || "";
+  return (
+    name === "NotFound" ||
+    name === "NoSuchKey" ||
+    name === "NotFoundError" ||
+    awsCode === "NoSuchKey" ||
+    awsCode === "NotFound" ||
+    httpStatus === 404
+  );
+}
+
+function bodyToStream(body) {
+  if (!body) throw new Error("R2 body vacío");
+  if (typeof body.pipe === "function") return body;
+  if (typeof body.getReader === "function") return Readable.fromWeb(body);
+  if (typeof body.transformToWebStream === "function") {
+    return Readable.fromWeb(body.transformToWebStream());
+  }
+  return Readable.from(body);
+}
+
 class Storage {
   static extFromName(name, mime) {
     const fromName = path.extname(name || "").toLowerCase();
@@ -47,9 +88,13 @@ class MemeRecord {
     return path.posix.basename(key) === "index.json" || key === MemeRecord.INDEX_KEY;
   }
 
-  static isMemeKey(key) {
+  static isMemeKey(key, contentType) {
     if (!key || key.endsWith("/")) return false;
-    return !MemeRecord.isIndexKey(key);
+    if (MemeRecord.isIndexKey(key)) return false;
+    const ext = path.extname(key).toLowerCase();
+    if (MemeRecord.MIME_BY_EXT[ext]) return true;
+    const mime = contentType || "";
+    return mime.startsWith("image/") || mime.startsWith("video/");
   }
 
   static idFromKey(key) {
@@ -96,7 +141,7 @@ class MemeRecord {
   }
 
   static fromR2Object({ key, size, contentType, metadata }) {
-    if (!MemeRecord.isMemeKey(key)) return null;
+    if (!MemeRecord.isMemeKey(key, contentType)) return null;
     const meta = metadata || {};
     const mime = MemeRecord.mimeFrom({ key, contentType, metadata: meta });
     return {
@@ -146,38 +191,75 @@ class LocalStorage {
 }
 
 class R2Storage {
-  constructor({ client, bucket }) {
+  constructor({ client, bucket, timeoutMs = DEFAULT_R2_TIMEOUT_MS }) {
     this.kind = "r2";
     this.client = client;
     this.bucket = bucket;
+    const parsed = Number(timeoutMs);
+    this.timeoutMs = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_R2_TIMEOUT_MS;
+  }
+
+  static timeoutMs(env = process.env) {
+    const parsed = Number(env.R2_TIMEOUT_MS);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_R2_TIMEOUT_MS;
+  }
+
+  static createClient(env, timeoutMs = R2Storage.timeoutMs(env)) {
+    const { S3Client } = require("@aws-sdk/client-s3");
+    const endpoint =
+      env.R2_ENDPOINT || `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+    return new S3Client({
+      region: "auto",
+      endpoint,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: env.R2_ACCESS_KEY_ID,
+        secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+      },
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
+      maxAttempts: 1,
+      requestHandler: {
+        connectionTimeout: timeoutMs,
+        socketTimeout: timeoutMs,
+      },
+    });
   }
 
   static fromEnv(env, client) {
-    if (!client) {
-      const { S3Client } = require("@aws-sdk/client-s3");
-      const endpoint =
-        env.R2_ENDPOINT || `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
-      client = new S3Client({
-        region: "auto",
-        endpoint,
-        credentials: {
-          accessKeyId: env.R2_ACCESS_KEY_ID,
-          secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-        },
-      });
-    }
-    return new R2Storage({ client, bucket: env.R2_BUCKET });
+    const timeoutMs = R2Storage.timeoutMs(env);
+    if (!client) client = R2Storage.createClient(env, timeoutMs);
+    return new R2Storage({ client, bucket: env.R2_BUCKET, timeoutMs });
   }
 
   static commands() {
     return require("@aws-sdk/client-s3");
   }
 
+  async sendCommand(command) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), this.timeoutMs);
+    try {
+      return await this.client.send(command, { abortSignal: ac.signal });
+    } catch (err) {
+      if (ac.signal.aborted || isTimeoutError(err)) {
+        const timeout = new Error("R2 timeout");
+        timeout.name = "TimeoutError";
+        timeout.code = "ETIMEDOUT";
+        timeout.cause = err;
+        throw timeout;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async save({ id, buffer, originalName, mime }) {
     const { PutObjectCommand } = R2Storage.commands();
     const ext = Storage.extFromName(originalName, mime);
     const key = `${MemeRecord.PREFIX}${id}${ext}`;
-    await this.client.send(
+    await this.sendCommand(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
@@ -191,21 +273,23 @@ class R2Storage {
 
   async remove(key) {
     const { DeleteObjectCommand } = R2Storage.commands();
-    await this.client
-      .send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }))
-      .catch(() => {});
+    await this.sendCommand(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })).catch(
+      () => {}
+    );
   }
 
   async stat(key) {
     const { HeadObjectCommand } = R2Storage.commands();
-    const out = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+    const out = await this.sendCommand(
+      new HeadObjectCommand({ Bucket: this.bucket, Key: key })
+    );
     return { size: Number(out.ContentLength || 0) };
   }
 
   async open({ key, start, end }) {
     const { GetObjectCommand } = R2Storage.commands();
     const range = start != null && end != null ? `bytes=${start}-${end}` : undefined;
-    const out = await this.client.send(
+    const out = await this.sendCommand(
       new GetObjectCommand({
         Bucket: this.bucket,
         Key: key,
@@ -213,9 +297,8 @@ class R2Storage {
       })
     );
     const size = Number(out.ContentLength || 0);
-    const stream = out.Body instanceof Readable ? out.Body : Readable.from(out.Body);
     return {
-      stream,
+      stream: bodyToStream(out.Body),
       size: range ? undefined : size,
       contentLength: size,
       start,
@@ -228,12 +311,9 @@ class R2Storage {
     const objects = [];
     let ContinuationToken;
     do {
-      const params = {
-        Bucket: this.bucket,
-        Prefix: MemeRecord.PREFIX,
-      };
+      const params = { Bucket: this.bucket };
       if (ContinuationToken) params.ContinuationToken = ContinuationToken;
-      const out = await this.client.send(new ListObjectsV2Command(params));
+      const out = await this.sendCommand(new ListObjectsV2Command(params));
       for (const item of out.Contents || []) objects.push(item);
       ContinuationToken = out.IsTruncated ? out.NextContinuationToken : undefined;
     } while (ContinuationToken);
@@ -243,7 +323,9 @@ class R2Storage {
   async head(key) {
     const { HeadObjectCommand } = R2Storage.commands();
     try {
-      return await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      return await this.sendCommand(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key })
+      );
     } catch {
       return null;
     }
@@ -251,6 +333,11 @@ class R2Storage {
 
   async rehydrateMemes() {
     const listed = await this.listAllObjects();
+    listed.sort((a, b) => {
+      const ap = String(a.Key || "").startsWith(MemeRecord.PREFIX) ? 0 : 1;
+      const bp = String(b.Key || "").startsWith(MemeRecord.PREFIX) ? 0 : 1;
+      return ap - bp;
+    });
     const memes = [];
     const seen = new Set();
     for (const item of listed) {
@@ -295,4 +382,7 @@ module.exports = {
   createLocalStorage,
   createR2Storage,
   extFromName,
+  isTimeoutError,
+  isNotFoundError,
+  DEFAULT_R2_TIMEOUT_MS,
 };

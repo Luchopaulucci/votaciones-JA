@@ -10,6 +10,7 @@ const {
   readSession,
   passwordsMatch,
 } = require("./auth");
+const { isTimeoutError, isNotFoundError } = require("./storage");
 
 const ALLOWED_MIME = new Set([
   "image/jpeg",
@@ -30,6 +31,22 @@ function parseRange(header, size) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   if (start < 0 || end >= size || start > end) return null;
   return { start, end };
+}
+
+function pipeMediaStream(stream, req, res) {
+  const destroyStream = () => {
+    if (stream && typeof stream.destroy === "function" && !stream.destroyed) {
+      stream.destroy();
+    }
+  };
+  req.on("close", destroyStream);
+  res.on("close", destroyStream);
+  stream.on("error", () => {
+    destroyStream();
+    if (!res.headersSent) res.status(502).end();
+    else if (!res.writableEnded) res.destroy();
+  });
+  stream.pipe(res);
 }
 
 function createApp(opts) {
@@ -473,28 +490,38 @@ function createApp(opts) {
   app.get("/media/:id", requireSession, async (req, res) => {
     if (req.session.role !== "host") return res.status(403).end();
     const meme = tournament.memes.get(req.params.id);
-    if (!meme) return res.status(404).end();
+    if (!meme || !meme.key) return res.status(404).end();
+    const key = meme.key;
     try {
-      const info = await storage.stat(meme.key).catch(() => ({ size: undefined }));
-      const size = info.size;
+      let size = Number(meme.size);
+      if (!Number.isFinite(size) || size <= 0) {
+        const info = await storage.stat(key);
+        size = Number(info.size);
+      }
       res.setHeader("Content-Type", meme.mime || "application/octet-stream");
       res.setHeader("Cache-Control", "private, max-age=60");
       res.setHeader("Accept-Ranges", "bytes");
       if (size && req.headers.range) {
         const range = parseRange(req.headers.range, size);
         if (!range) return res.status(416).end();
-        const opened = await storage.open({ key: meme.key, start: range.start, end: range.end });
+        const opened = await storage.open({ key, start: range.start, end: range.end });
         res.status(206);
         res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
         res.setHeader("Content-Length", range.end - range.start + 1);
-        opened.stream.pipe(res);
+        pipeMediaStream(opened.stream, req, res);
         return;
       }
-      const opened = await storage.open({ key: meme.key });
+      const opened = await storage.open({ key });
       if (size) res.setHeader("Content-Length", size);
-      opened.stream.pipe(res);
-    } catch {
-      res.status(404).end();
+      pipeMediaStream(opened.stream, req, res);
+    } catch (err) {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.destroy();
+        return;
+      }
+      if (isNotFoundError(err)) return res.status(404).end();
+      if (isTimeoutError(err)) return res.status(504).end();
+      return res.status(502).end();
     }
   });
 
